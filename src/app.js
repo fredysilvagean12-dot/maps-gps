@@ -44,12 +44,37 @@ let vibrateCooldownT = 0;
 let inside150 = false;
 
 /* ------------------- Capacitor (nativo Android) --------------------------*/
-const Cap = (typeof window !== 'undefined') ? window.Capacitor : null;
+const getCap = () => (typeof window !== 'undefined') ? window.Capacitor : null;
+const Cap = getCap();
 const isNative = !!(Cap && typeof Cap.isNativePlatform === 'function' && Cap.isNativePlatform());
-// lectura PEREZOSA de plugins (Capacitor registra Capacitor.Plugins al arrancar el bridge)
-const CapGeolocation = () => Cap?.Plugins?.Geolocation;
-const CapHaptics = () => Cap?.Plugins?.Haptics;
-const CapSplashScreen = () => Cap?.Plugins?.SplashScreen;
+
+/**
+ * Devuelve el proxy del plugin Capacitor `name`, registrándolo si hace falta.
+ * NO lanza nunca: si el plugin no existe o no está disponible, devuelve null.
+ *
+ * Nota: esta app NO usa bundler (sirve src/app.js como ESM estático), así que
+ * no se puede `import { SplashScreen } from '@capacitor/splash-screen'`. Los
+ * paquetes de plugins registran `Capacitor.Plugins.X` vía `registerPlugin(...)`
+ * en su JS; como no los importamos, lo hacemos a mano aquí contra el global
+ * `window.Capacitor`. Si un plugin falla, NUNCA debe bloquear la carga inicial.
+ */
+function capPlugin(name) {
+  try {
+    const C = getCap();
+    if (!C) return null;
+    if (C.Plugins && C.Plugins[name]) return C.Plugins[name];
+    const available = typeof C.isPluginAvailable === 'function' ? C.isPluginAvailable(name) : false;
+    if (!available) return null;
+    if (typeof C.registerPlugin === 'function') return C.registerPlugin(name);
+    return null;
+  } catch (_e) { return null; }
+}
+
+// lectura PEREZOSA de plugins (Capacitor registra el proxy al pedirlo)
+const CapGeolocation = () => capPlugin('Geolocation');
+const CapHaptics = () => capPlugin('Haptics');
+const CapSplashScreen = () => capPlugin('SplashScreen');
+const CapTextToSpeech = () => capPlugin('TextToSpeech');
 
 /* ------------------- Firebase Realtime Database (REST + SSE) -------------*/
 const FIREBASE_KEY = 'maps-gps-firebase';
@@ -94,9 +119,15 @@ function moveTowards(from, to, stepM) {
 /* ------------------------------- Vibración -------------------------------*/
 /** Vibración NATIVA: @capacitor/haptics en app nativa + navigator.vibrate fallback. */
 function vibrar(ms = VIBRATE_MS) {
-  // Capacitor Haptics (Android nativo)
-  try { if (CapHaptics() && typeof CapHaptics().vibrate === 'function') CapHaptics().vibrate(); } catch (_e) { /* noop */ }
-  try { if (CapHaptics() && typeof CapHaptics().impact === 'function') CapHaptics().impact({ style: 'HEAVY' }); } catch (_e) { /* noop */ }
+  // Capacitor Haptics (Android nativo) — un fallo del plugin nunca debe propagarse
+  try {
+    const h = CapHaptics();
+    if (h && typeof h.vibrate === 'function') { const r = h.vibrate(); if (r && typeof r.catch === 'function') r.catch(() => {}); }
+  } catch (_e) { /* noop */ }
+  try {
+    const h = CapHaptics();
+    if (h && typeof h.impact === 'function') { const r = h.impact({ style: 'HEAVY' }); if (r && typeof r.catch === 'function') r.catch(() => {}); }
+  } catch (_e) { /* noop */ }
   // fallback web
   try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_e) { /* noop */ }
 }
@@ -149,6 +180,15 @@ const DEST_ICON = () => L.divIcon({
 
 /* ------------------------------ Mapa -------------------------------------*/
 function initMap() {
+  // Si Leaflet (CDN) no cargó, NO lanzar: la app no debe quedar trabada en splash.
+  if (typeof L === 'undefined' || !L || typeof L.map !== 'function') {
+    console.warn('[map] Leaflet no disponible todavía');
+    map = null; routeLine = null;
+    return;
+  }
+  // Evitar re-inicializar dos veces.
+  const el = $('map');
+  if (el && el._leaflet_id) { try { map.remove(); } catch (_e) {} }
   map = L.map('map', { zoomControl: true }).setView([4.6097, -74.0817], 14);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -185,6 +225,9 @@ function vehicleForStats() {
 }
 
 function updateUI() {
+  try { _updateUI(); } catch (e) { console.warn('[ui]', e); }
+}
+function _updateUI() {
   const v = vehicleForStats();
   let distM = Infinity;
   if (v && destino) distM = haversineM(v, destino);
@@ -219,6 +262,12 @@ function updateUI() {
 
 /* ------------------------------ GPS --------------------------------------*/
 function onMyPos(pos) {
+  try {
+    _onMyPos(pos);
+  } catch (e) { console.warn('[geo] onMyPos', e); }
+}
+function _onMyPos(pos) {
+  if (!pos || !pos.coords) return;
   const c = pos.coords;
   const cur = { lat: c.latitude, lng: c.longitude, accuracy: c.accuracy,
                 speed: (typeof c.speed === 'number' ? c.speed : null), ts: pos.timestamp || Date.now() };
@@ -232,10 +281,11 @@ function onMyPos(pos) {
   myPos = cur;
 
   // mi marcador
-  if (!myMarker) myMarker = L.marker([cur.lat, cur.lng], { icon: PIN_ICON() }).addTo(map);
-  else myMarker.setLatLng([cur.lat, cur.lng]);
-
-  if (!centered) { map.setView([cur.lat, cur.lng], 16); centered = true; }
+  if (typeof L !== 'undefined' && map) {
+    if (!myMarker) myMarker = L.marker([cur.lat, cur.lng], { icon: PIN_ICON() }).addTo(map);
+    else myMarker.setLatLng([cur.lat, cur.lng]);
+    if (!centered) { map.setView([cur.lat, cur.lng], 16); centered = true; }
+  }
 
   // en modo conductor, mi ubicación ES el vehículo rastreado
   if (role === 'conductor') {
@@ -249,17 +299,24 @@ function onGeoErr(err) {
   console.warn('[geo]', err && err.message ? err.message : err);
 }
 
-/* GPS nativo con @capacitor/geolocation; fallback a navigator.geolocation. */
+/* GPS nativo con @capacitor/geolocation; fallback a navigator.geolocation.
+ * Un fallo del plugin de Geolocation NO debe romper la carga ni la splash. */
 async function startGeo() {
   if (geoWatchId !== null) return;
 
   // ---- Capacitor (Android nativo) ----
-  if (CapGeolocation()) {
-    try { await CapGeolocation().requestPermissions(); } catch (_e) { /* noop */ }
+  const CapGeo = CapGeolocation();
+  if (CapGeo) {
+    try { await CapGeo.requestPermissions(); } catch (_e) { /* noop */ }
     try {
-      const id = await CapGeolocation().watchPosition(
+      const id = await CapGeo.watchPosition(
         { enableHighAccuracy: true, timeout: 15000 },
-        (pos, err) => { if (err) { onGeoErr(err); return; } if (pos) onMyPos(pos); }
+        (pos, err) => {
+          try {
+            if (err) { onGeoErr(err); return; }
+            if (pos) onMyPos(pos);
+          } catch (e) { console.warn('[geo] callback', e); }
+        }
       );
       geoWatchId = id || 'cap';
       return;
@@ -269,10 +326,14 @@ async function startGeo() {
   }
 
   // ---- fallback web ----
-  if (!('geolocation' in navigator)) { console.warn('Geolocation no soportada'); return; }
-  geoWatchId = navigator.geolocation.watchPosition(onMyPos, onGeoErr, {
-    enableHighAccuracy: true, maximumAge: 1000, timeout: 15000,
-  });
+  try {
+    if (!('geolocation' in navigator)) { console.warn('Geolocation no soportada'); return; }
+    geoWatchId = navigator.geolocation.watchPosition(
+      (p) => { try { onMyPos(p); } catch (e) { console.warn('[geo]', e); } },
+      onGeoErr,
+      { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 }
+    );
+  } catch (e) { console.warn('[geo] web fallback', e); }
 }
 
 /* ------------------------------ Vehículo ---------------------------------*/
@@ -293,8 +354,10 @@ function setVehicle(p, fromSelf = false) {
     avgSpeedMps = speedSamples.reduce((a, b) => a + b, 0) / speedSamples.length;
   }
 
-  if (!vehicleMarker) vehicleMarker = L.marker([vehiclePos.lat, vehiclePos.lng], { icon: VEHICLE_ICON() }).addTo(map);
-  else vehicleMarker.setLatLng([vehiclePos.lat, vehiclePos.lng]);
+  if (typeof L !== 'undefined' && map) {
+    if (!vehicleMarker) vehicleMarker = L.marker([vehiclePos.lat, vehiclePos.lng], { icon: VEHICLE_ICON() }).addTo(map);
+    else vehicleMarker.setLatLng([vehiclePos.lat, vehiclePos.lng]);
+  }
 
   updateUI();
 
@@ -526,59 +589,118 @@ function setRole(r) {
   updateUI();
 }
 
-/* ------------------------------ Splash -----------------------------------*/
+/* ------------------------------ Splash -----------------------------------
+ * GARANTÍA ANTI-FREEZE: la splash (in-app #splash + nativa de Capacitor) SIEMPRE
+ * se oculta. No depende de que ningún plugin (SplashScreen, Geolocation, Haptics,
+ * TextToSpeech, Leaflet...) ni ningún paso de `init` tenga éxito. Se agenda ANTES
+ * de cualquier cosa que pueda lanzar, hay hard-timeout absoluto, reintentos del
+ * nativo, y se dispara también en `load`, `error`, `unhandledrejection` y
+ * `DOMContentLoaded`. `SplashScreen.hide()` nunca lanza y su promesa se atrapa.
+ * -------------------------------------------------------------------------*/
+let splashHidden = false;
+let nativeSplashDone = false;
+const SPLASH_HARD_TIMEOUT_MS = 2500;
+
 function hideSplash() {
-  const s = $('splash');
-  if (s) s.classList.add('hide');
-  // ocultar splash NATIVA de Capacitor (@capacitor/splash-screen)
-  try { if (CapSplashScreen() && typeof CapSplashScreen().hide === 'function') CapSplashScreen().hide(); } catch (_e) { /* noop */ }
+  // splash web in-app (#splash)
+  if (!splashHidden) {
+    splashHidden = true;
+    try { const s = $('splash'); if (s) s.classList.add('hide'); } catch (_e) { /* noop */ }
+  }
+  hideNativeSplash();   // siempre se intenta, sin importar errores previos
+}
+
+/** Oculta la splash NATIVA de Capacitor (@capacitor/splash-screen). Nunca lanza. */
+function hideNativeSplash() {
+  const tryHide = () => {
+    if (nativeSplashDone) return;
+    try {
+      const C = getCap();
+      if (!C) return;                                   // web puro: nada nativo que ocultar
+      const isNative = typeof C.isNativePlatform === 'function' ? C.isNativePlatform() : !!window.androidBridge;
+      if (!isNative) { nativeSplashDone = true; return; }
+      let sp = (C.Plugins && C.Plugins.SplashScreen) || null;
+      if (!sp && typeof C.registerPlugin === 'function') {
+        try { sp = C.registerPlugin('SplashScreen'); } catch (_e) { sp = null; }
+      }
+      let p = null, invoked = false;
+      if (sp && typeof sp.hide === 'function') { p = sp.hide(); invoked = true; }
+      else if (typeof C.nativePromise === 'function') { p = C.nativePromise('SplashScreen', 'hide', {}); invoked = true; }
+      if (invoked) {
+        nativeSplashDone = true;
+        if (p && typeof p.then === 'function') p.then(() => {}, () => {});  // atrapar rechazo async
+      }
+    } catch (_e) { /* noop: nunca propagar */ }
+  };
+  tryHide();                                  // intento inmediato
+  try { setTimeout(tryHide, 300); } catch (_e) {}   // reintento si el bridge aún no está listo
+  try { setTimeout(tryHide, 1200); } catch (_e) {}  // reintento final
+}
+
+/** Agenda TODAS las vías de ocultar splash. Se llama PRIMERO en init(). */
+function scheduleSplashHide() {
+  // cualquier error / rechazo no controlado también destraba la splash
+  try { window.addEventListener('error', () => hideSplash()); } catch (_e) {}
+  try { window.addEventListener('unhandledrejection', () => hideSplash()); } catch (_e) {}
+  // hard timeout ABSOLUTO: pase lo que pase, la splash no se queda trabada
+  try { setTimeout(hideSplash, SPLASH_HARD_TIMEOUT_MS); } catch (_e) {}
+  // al cargar (load) + cuanto antes
+  try {
+    if (document.readyState === 'complete') { setTimeout(hideSplash, 400); }
+    else { window.addEventListener('load', () => { try { setTimeout(hideSplash, 400); } catch (_e) {} }, { once: true }); }
+  } catch (_e) {}
+}
+
+/** Ejecuta `fn` sin que un fallo rompa el resto de la inicialización. */
+function safe(label, fn) {
+  try { return fn(); } catch (e) { console.warn('[init]', label, e); return undefined; }
 }
 
 /* ------------------------------- Init ------------------------------------*/
 function init() {
-  initMap();
-  initBroadcast();
-  startGeo();
+  // 1) ANTI-FREEZE: agendar ocultar splash ANTES de cualquier paso que pueda fallar.
+  safe('scheduleSplashHide', scheduleSplashHide);
 
-  // botones
-  $('modeConductor').addEventListener('click', () => setRole('conductor'));
-  $('modeVivo').addEventListener('click', () => setRole('vivo'));
-  $('btnSimular').addEventListener('click', simularAutoAcercandose);
-  $('btnStopSim').addEventListener('click', stopSim);
-  $('btnCenter').addEventListener('click', () => {
-    const v = vehiclePos || myPos;
-    if (v && map) map.setView([v.lat, v.lng], 16);
+  // 2) registrar plugins nativos sin importaciones (app sin bundler). Fallo => noop.
+  safe('registerPlugins', () => {
+    capPlugin('SplashScreen'); capPlugin('Geolocation'); capPlugin('Haptics'); capPlugin('TextToSpeech');
   });
-  $('btnSetDest').addEventListener('click', () => {
-    const base = myPos || map.getCenter();
-    setDestino({ lat: base.lat, lng: base.lng });
-  });
-  $('btnWs').addEventListener('click', () => {
-    const url = $('wsUrl').value.trim();
-    if (url) connectWS(url);
-  });
+
+  safe('initMap', initMap);
+  safe('initBroadcast', initBroadcast);
+  safe('startGeo', () => { const r = startGeo(); if (r && typeof r.catch === 'function') r.catch((e) => console.warn('[geo]', e)); });
+
+  // botones (cada listener protegido; elemento ausente => noop)
+  const on = (id, fn) => safe('listener:' + id, () => { const el = $(id); if (el) el.addEventListener('click', fn); });
+  on('modeConductor', () => setRole('conductor'));
+  on('modeVivo', () => setRole('vivo'));
+  on('btnSimular', () => { try { simularAutoAcercandose(); } catch (e) { console.warn('[sim]', e); } });
+  on('btnStopSim', () => { try { stopSim(); } catch (e) { console.warn('[sim]', e); } });
+  on('btnCenter', () => { const v = vehiclePos || myPos; if (v && map) map.setView([v.lat, v.lng], 16); });
+  on('btnSetDest', () => { const base = myPos || (map ? map.getCenter() : null); if (base) setDestino({ lat: base.lat, lng: base.lng }); });
+  on('btnWs', () => { const el = $('wsUrl'); const url = ((el && el.value) || '').trim(); if (url) connectWS(url); });
 
   // Firebase Realtime Database
-  initFirebase();
-  const btnFb = $('btnFirebase');
-  if (btnFb) btnFb.addEventListener('click', firebaseConnect);
+  safe('initFirebase', initFirebase);
+  safe('firebaseBtn', () => { const b = $('btnFirebase'); if (b) b.addEventListener('click', firebaseConnect); });
 
   // Paraderos + congestión + TTS
-  initParaderosCongestion();
+  safe('initParaderosCongestion', initParaderosCongestion);
 
-  setRole('conductor');
-  updateUI();
-
-  // ocultar splash al cargar (estilo Google)
-  window.addEventListener('load', () => setTimeout(hideSplash, 800));
-  setTimeout(hideSplash, 2500); // por si 'load' ya pasó
+  safe('setRole', () => setRole('conductor'));
+  safe('updateUI', updateUI);
 
   // PWA service worker
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
-    });
-  }
+  safe('serviceWorker', () => {
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        try { navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e)); } catch (e) { console.warn('SW', e); }
+      });
+    }
+  });
+
+  // (red de seguridad) intentar ocultar splash otra vez al terminar init
+  try { hideSplash(); } catch (_e) {}
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
@@ -605,7 +727,8 @@ let congestionAnnouncedAt = 0;
 /* ------------------------------ TTS nativo -------------------------------*/
 /** Voz: @capacitor-community/text-to-speech (nativo) + speechSynthesis fallback. */
 async function hablar(texto) {
-  const tts = Cap?.Plugins?.TextToSpeech;
+  // @capacitor-community/text-to-speech: un fallo del plugin NUNCA debe propagarse ni bloquear la app.
+  const tts = CapTextToSpeech();
   try {
     if (tts && typeof tts.speak === 'function') {
       await tts.speak({ text: texto, lang: 'es-ES', rate: 1.0, pitch: 1.0, volume: 1.0, category: 'ambient' });
@@ -637,10 +760,13 @@ const PARADERO_ICON = () => L.divIcon({
 });
 
 function redrawParaderoMarkers() {
-  for (const id of Object.keys(paraderoMarkers)) { try { map.removeLayer(paraderoMarkers[id]); } catch (_e) {} delete paraderoMarkers[id]; }
+  for (const id of Object.keys(paraderoMarkers)) { try { if (map) map.removeLayer(paraderoMarkers[id]); } catch (_e) {} delete paraderoMarkers[id]; }
+  if (typeof L === 'undefined' || !map) return;   // sin Leaflet/mapa no dibujamos paraderos (no lanzar)
   for (const p of paraderos) {
-    const m = L.marker([p.lat, p.lng], { icon: PARADERO_ICON() }).addTo(map).bindPopup(`Paradero: ${escapeHtml(p.name)}`);
-    paraderoMarkers[p.id] = m;
+    try {
+      const m = L.marker([p.lat, p.lng], { icon: PARADERO_ICON() }).addTo(map).bindPopup(`Paradero: ${escapeHtml(p.name)}`);
+      paraderoMarkers[p.id] = m;
+    } catch (_e) { /* noop */ }
   }
 }
 
@@ -691,7 +817,7 @@ function checkParaderos() {
     const inside = d < PARADERO_RADIUS_M;
     if (inside && !stopAnnounced.has(p.id)) {
       stopAnnounced.add(p.id);
-      hablar(`Próximo paradero: ${p.name}`);
+      Promise.resolve(hablar(`Próximo paradero: ${p.name}`)).catch(() => {});
     } else if (!inside) {
       stopAnnounced.delete(p.id);
     }
@@ -723,7 +849,7 @@ function checkCongestion() {
     if (!congestionActive && (now - congestionSince) >= CONGESTION_MIN_MS) {
       congestionActive = true;
       markCongestion(v);
-      if (now - congestionAnnouncedAt > 1500) { congestionAnnouncedAt = now; hablar('Congestión vehicular detectada en este tramo'); }
+      if (now - congestionAnnouncedAt > 1500) { congestionAnnouncedAt = now; Promise.resolve(hablar('Congestión vehicular detectada en este tramo')).catch(() => {}); }
     }
   } else {
     congestionSince = null;
