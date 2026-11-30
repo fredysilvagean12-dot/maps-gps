@@ -237,3 +237,95 @@ cd android && ./gradlew assembleDebug      # -> app/build/outputs/apk/debug/app-
 
 ## 7. Licencia
 MIT. OpenStreetMap © contributors (tiles ODbL). Leaflet BSD-2.
+
+---
+
+## Actualización v2.0 — Asistente de Voz, Paraderos y Detección de Congestión
+
+> **Continuación de v1.0.** Nada de lo anterior se borra; se añade una **capa
+> de voz** + **geocercas de paraderos** + **detección de congestión** sobre el
+> mismo núcleo (Leaflet/OSM, Haversine, ETA, Firebase, Capacitor nativo).
+> Versión del paquete `1.0.0` → funcionalidad marcada como **v2.0**.
+
+### 1. Módulo de Voz Guía en Español (TTS)
+
+**`@capacitor-community/text-to-speech`.**
+
+- Plugin instalado: `npm i @capacitor-community/text-to-speech@8`;
+  `npx cap sync android` registra `:capacitor-community-text-to-speech`
+  (`android/capacitor.settings.gradle`). CI `npx cap sync android` lo registra.
+- **Acceso perezoso** `Cap?.Plugins?.TextToSpeech` (solo `isNativePlatform()`
+  nativo; fallback web si no existe). No requiere permiso Android extra; para
+  Android 11+ se añade al `AndroidManifest.xml`:
+  ```xml
+  <queries><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent></queries>
+  ```
+- **`hablar(texto)`** (async, tolerante a errores) — **Voz Guía en Español**:
+  ```js
+  await TextToSpeech.speak({
+    text, lang: 'es-ES', rate: 1.0, pitch: 1.0, volume: 1.0, category: 'ambient'
+  });
+  ```
+- **Fallback web** `window.speechSynthesis`: `SpeechSynthesisUtterance(text)`,
+  `u.lang='es-ES'`, `speechSynthesis.cancel(); speechSynthesis.speak(u);`.
+- Requiere un **motor TTS Android con voz española** en el dispositivo; en web
+  requiere voces `es-ES` del navegador. Se usa para **todos** los avisos de
+  voz (paraderos, congestión, `hablar`).
+
+### 2. Gestión y Detección Automática de Paraderos (geocercas Haversine, aviso a 150 m)
+
+**"Paraderos": marca puntos en el mapa con un nombre; aviso por voz a <150 m.**
+
+- **Gestión**: botón **Añadir Paradero** + campo `nombre`; modo "toca el mapa";
+  `addParaderoAt()`; marcador 🚏; **lista** con *Quitar*; `localStorage`
+  (`maps-gps-paraderos`); `PARADERO_RADIUS_M = 150`.
+- **Geocerca circular Haversine**: reutiliza `haversineM()` (R=6 371 000 m).
+  Un vehículo está **dentro** de la geocerca si
+  `haversineM(vehículo, paradero) < PARADERO_RADIUS_M`.
+- **Detección automática `checkParaderos()`** (cada `updateUI`, usa
+  `vehicleForStats()`):
+  ```js
+  const inside = haversineM(v, p) < PARADERO_RADIUS_M;
+  if (inside && !stopAnnounced.has(p.id)) { stopAnnounced.add(p.id); hablar(`Próximo paradero: ${p.name}`); }
+  else if (!inside) { stopAnnounced.delete(p.id); }
+  ```
+  `stopAnnounced` evita repetir mientras se está dentro; se **rearma al salir**
+  (histéresis de entrada/salida de la geocerca).
+- **Aviso**: voz **`Próximo paradero: [Nombre]`**. (Independiente de la
+  vibración `@capacitor/haptics` <150 m hacia vehículos que se acercan.)
+- `atAnyParadero()` = `paraderos.some(p => haversineM(v,p) < PARADERO_RADIUS_M)`;
+  se usa para **excluir** paraderos de la congestión.
+
+### 3. Detección de Congestión Vehicular (estilo Waze)
+
+**Alerta si velocidad < 8 km/h sostenida >30 s fuera de un paradero; visual + sonora.**
+
+- **Fuentes de velocidad**: `GeolocationCoordinates.speed` (m/s) o estimación
+  `Δd/Δt` (Haversine entre fixes) → `speedMps`; `kmh = speedMps * 3.6`.
+- **Umbrales**: `SPEED_CONGESTION_KMH = 8`, `CONGESTION_MIN_MS = 30000`.
+- **Algoritmo `checkCongestion()`**:
+  ```js
+  const slow = !!v && kmh < SPEED_CONGESTION_KMH && !atAnyParadero();   // <8 km/h fuera de paradero
+  if (slow) {
+    if (congestionSince === null) congestionSince = now;
+    if (!congestionActive && (now - congestionSince) >= CONGESTION_MIN_MS) {
+      congestionActive = true;
+      markCongestion(v);                                  // visual
+      hablar('Congestión vehicular detectada en este tramo'); // sonora (TTS)
+    }
+  } else { congestionSince = null; if (congestionActive) clearCongestion(); congestionActive = false; }
+  ```
+  `congestionSince` arranca al bajar de 8 km/h; dispara **una vez** al superar
+  30 s; se **reinicia** al acelerar `≥8 km/h` **o** entrar a un paradero.
+- **"Fuera de un paradero"**: `!atAnyParadero()`.
+- **Alerta visual**: `markCongestion()` → marcador rojo **🚧 `#E11D48`**
+  (`congestionMarker`, popup "Congestión vehicular en este tramo") +
+  **banner rojo** `#congestionBanner`; `clearCongestion()` al recuperarse.
+- **Alerta sonora**: `hablar('Congestión vehicular detectada en este tramo')`
+  (TTS es-ES, cooldown).
+
+### Workflow actualizado
+`.github/workflows/build-apk.yml`: `npx cap sync android` ahora también registra
+**@capacitor-community/text-to-speech**; `npm ci` instala el plugin; sigue
+**Node 22 + JDK 21 + `assembleDebug` + `app-debug.apk`**. `npm run build` +
+`npx cap sync android` antes de `./gradlew assembleDebug`.
