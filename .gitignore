@@ -1,0 +1,40 @@
+# ---- dependencias ----
+node_modules/
+node_modules/**/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---- builds ----
+dist/
+dist/**
+# Capacitor
+android/build/
+android/build/**
+android/app/build/
+android/app/build/**
+android/capacitor-cordova-android-plugins/build/
+# Android
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# ---- Capacitor sync (regenerado por `npx cap sync`) ----
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+# capacitor.settings.gradle sí se recomienda commitear; lo dejamos versionado
+
+# ---- OS / editores ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+
+# ---- Python ----
+__pycache__/
+*.pyc
