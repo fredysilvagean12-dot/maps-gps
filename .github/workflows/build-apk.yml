@@ -1,4 +1,6 @@
 name: Build Android APK (Capacitor)
+# incluye: @capacitor/haptics + @capacitor/geolocation + @capacitor/splash-screen + @capacitor-community/text-to-speech
+# features: Paraderos (TTS 'Próximo paradero') + Congestión vehicular <8 km/h/30s (Waze)
 
 # Se asume que la RAÍZ del repo es el proyecto (app web en ./, android/ en ./android).
 on:
@@ -39,7 +41,7 @@ jobs:
         run: npm run build
 
       - name: Capacitor sync android
-        run: npx cap sync android
+        run: npx cap sync android   # registra plugins: haptics, geolocation, splash-screen, @capacitor-community/text-to-speech
 
       - name: Build debug APK
         run: ./gradlew assembleDebug

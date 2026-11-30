@@ -93,6 +93,18 @@
 
         <hr class="sep" />
 
+        <hr class="sep" />
+
+        <!-- Paraderos (TTS) + Congestión (Waze) -->
+        <p class="small"><b>🚏 Paraderos</b> — marca puntos con nombre; voz a &lt;150 m</p>
+        <label>Nombre del paradero
+          <input id="paraderoName" type="text" placeholder="Ej. Casa, Trabajo, Parada 5" autocomplete="off" />
+        </label>
+        <button id="btnAddParadero" class="btn ghost" type="button">Añadir Paradero</button>
+        <p class="small" id="paraderoHint" style="display:none">Toca el mapa para colocar el paradero…</p>
+        <p class="small">Paraderos guardados: <span id="paraderoCount">0</span></p>
+        <ul class="paradero-list" id="paraderoList"></ul>
+
         <!-- Firebase Realtime Database (gratuito) para 2 celulares distintos -->
         <p class="small"><b>Firebase Realtime Database (gratis) — 2 celulares por internet</b></p>
         <label>URL de Firebase Realtime Database
@@ -123,6 +135,10 @@
   <!-- Estado de alerta <150 m -->
   <div id="alert" class="alert" hidden>
     <span id="alertText">¡Vehículo a menos de 150 m!</span>
+  </div>
+
+  <div id="congestionBanner" class="congestion-banner" hidden>
+    🚧 Congestión vehicular detectada en este tramo
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"

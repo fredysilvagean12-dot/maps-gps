@@ -44,4 +44,11 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Vibración nativa (@capacitor/haptics) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- TTS nativo (@capacitor-community/text-to-speech): visibilidad del motor TTS en Android 11+ -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 </manifest>

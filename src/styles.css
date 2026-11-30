@@ -139,3 +139,16 @@ body {
 
 /* Firebase section */
 .sep { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+
+/* Paraderos + congestión */
+.paradero-list { list-style: none; padding: 0; margin: 8px 0; max-height: 160px; overflow-y: auto; }
+.paradero-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; font-size: 13px; }
+.paradero-list small { color: var(--muted); }
+.btn.mini { min-width: 0; padding: 4px 10px; font-size: 12px; flex: 0 0 auto; }
+.congestion-banner {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  top: calc(70px + env(safe-area-inset-top)); z-index: 1000;
+  background: var(--red); color: #fff; padding: 10px 16px; border-radius: 12px;
+  font-weight: 700; box-shadow: 0 8px 24px rgba(225,29,72,.4);
+}

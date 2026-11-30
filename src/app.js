@@ -157,7 +157,10 @@ function initMap() {
 
   routeLine = L.polyline([], { color: CELESTE, weight: 4, opacity: 0.8 }).addTo(map);
 
-  map.on('click', (e) => setDestino(e.latlng));
+  map.on('click', (e) => {
+    if (addingParadero) { addParaderoFromClick(e.latlng); return; }
+    setDestino(e.latlng);
+  });
 }
 
 function setDestino(latlng) {
@@ -206,6 +209,10 @@ function updateUI() {
     setAlert(false);
   }
   inside150 = isInside;
+
+  // ---- Paraderos (próximo paradero por voz a <150 m) + Congestión (Waze) ----
+  checkParaderos();
+  checkCongestion();
 
   updateRoute();
 }
@@ -556,6 +563,9 @@ function init() {
   const btnFb = $('btnFirebase');
   if (btnFb) btnFb.addEventListener('click', firebaseConnect);
 
+  // Paraderos + congestión + TTS
+  initParaderosCongestion();
+
   setRole('conductor');
   updateUI();
 
@@ -573,3 +583,173 @@ function init() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
 else init();
+
+/* ============================================================================
+ * PARADEROS + CONGESTIÓN VEHICULAR (estilo Waze) + TEXTO A VOZ (nativo)
+ * ==========================================================================*/
+
+const PARADERO_RADIUS_M = 150;         // "Próximo paradero" a <150 m
+const SPEED_CONGESTION_KMH = 8;        // congestión: <8 km/h
+const CONGESTION_MIN_MS = 30000;       // sostenido >30 s
+const PARADEROS_KEY = 'maps-gps-paraderos';
+
+let paraderos = [];                    // [{id,name,lat,lng}]
+let paraderoMarkers = {};              // id -> L.marker
+let addingParadero = false;
+let stopAnnounced = new Set();         // ids de paraderos ya anunciados (dentro)
+let congestionSince = null;            // timestamp inicio de tramo lento
+let congestionActive = false;
+let congestionMarker = null;
+let congestionAnnouncedAt = 0;
+
+/* ------------------------------ TTS nativo -------------------------------*/
+/** Voz: @capacitor-community/text-to-speech (nativo) + speechSynthesis fallback. */
+async function hablar(texto) {
+  const tts = Cap?.Plugins?.TextToSpeech;
+  try {
+    if (tts && typeof tts.speak === 'function') {
+      await tts.speak({ text: texto, lang: 'es-ES', rate: 1.0, pitch: 1.0, volume: 1.0, category: 'ambient' });
+      return;
+    }
+  } catch (e) { console.warn('[tts] nativo', e); }
+  try {
+    if ('speechSynthesis' in window) {
+      const u = new SpeechSynthesisUtterance(texto);
+      u.lang = 'es-ES';
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    }
+  } catch (e) { console.warn('[tts] web', e); }
+}
+
+/* ------------------------------ Paraderos --------------------------------*/
+function loadParaderos() {
+  try { paraderos = JSON.parse(localStorage.getItem(PARADEROS_KEY) || '[]') || []; } catch (_e) { paraderos = []; }
+  redrawParaderoMarkers(); renderParaderoList();
+}
+function saveParaderos() { try { localStorage.setItem(PARADEROS_KEY, JSON.stringify(paraderos)); } catch (_e) { /* noop */ } }
+
+const PARADERO_ICON = () => L.divIcon({
+  className: 'paradero-icon',
+  html: `<div style="width:22px;height:22px;border-radius:6px;background:#00B4D8;color:#fff;border:2px solid #fff;
+         box-shadow:0 2px 6px rgba(0,0,0,.4);font-size:13px;line-height:18px;text-align:center;">🚏</div>`,
+  iconSize: [22, 22], iconAnchor: [11, 11],
+});
+
+function redrawParaderoMarkers() {
+  for (const id of Object.keys(paraderoMarkers)) { try { map.removeLayer(paraderoMarkers[id]); } catch (_e) {} delete paraderoMarkers[id]; }
+  for (const p of paraderos) {
+    const m = L.marker([p.lat, p.lng], { icon: PARADERO_ICON() }).addTo(map).bindPopup(`Paradero: ${escapeHtml(p.name)}`);
+    paraderoMarkers[p.id] = m;
+  }
+}
+
+function renderParaderoList() {
+  const ul = $('paraderoList'); if (!ul) return;
+  ul.innerHTML = '';
+  for (const p of paraderos) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span>🚏 ${escapeHtml(p.name)} <small>${p.lat.toFixed(5)},${p.lng.toFixed(5)}</small></span>`;
+    const b = document.createElement('button'); b.className = 'btn ghost mini'; b.textContent = 'Quitar';
+    b.addEventListener('click', () => removeParadero(p.id));
+    li.appendChild(b); ul.appendChild(li);
+  }
+  const count = $('paraderoCount'); if (count) count.textContent = String(paraderos.length);
+}
+
+function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+
+function addParaderoAt(latlng, name) {
+  const p = { id: 'par-' + Date.now().toString(36) + Math.random().toString(36).slice(2),
+              name: (name || 'Paradero').trim() || 'Paradero', lat: latlng.lat, lng: latlng.lng };
+  paraderos.push(p); saveParaderos(); redrawParaderoMarkers(); renderParaderoList(); updateUI();
+}
+function removeParadero(id) {
+  paraderos = paraderos.filter(p => p.id !== id); saveParaderos();
+  stopAnnounced.delete(id); redrawParaderoMarkers(); renderParaderoList(); updateUI();
+}
+function addParaderoFromClick(latlng) {
+  // nombre desde el campo o preguntar
+  let name = ($('paraderoName')?.value || '').trim();
+  if (!name) { try { name = (window.prompt('Nombre del paradero', 'Paradero') || 'Paradero').trim(); } catch (_e) { name = 'Paradero'; } }
+  addParaderoAt(latlng, name);
+  if ($('paraderoName')) $('paraderoName').value = '';
+  setAddingParadero(false);
+}
+function setAddingParadero(on) {
+  addingParadero = !!on;
+  const b = $('btnAddParadero');
+  if (b) { b.classList.toggle('active', addingParadero); b.textContent = addingParadero ? 'Toca el mapa…' : 'Añadir Paradero'; }
+  const hint = $('paraderoHint'); if (hint) hint.style.display = addingParadero ? 'block' : 'none';
+}
+
+/* ------------------------- Próximo paradero <150 m -----------------------*/
+function checkParaderos() {
+  const v = vehicleForStats(); if (!v) return;
+  for (const p of paraderos) {
+    const d = haversineM(v, p);
+    const inside = d < PARADERO_RADIUS_M;
+    if (inside && !stopAnnounced.has(p.id)) {
+      stopAnnounced.add(p.id);
+      hablar(`Próximo paradero: ${p.name}`);
+    } else if (!inside) {
+      stopAnnounced.delete(p.id);
+    }
+  }
+}
+
+function atAnyParadero() {
+  const v = vehicleForStats(); if (!v) return false;
+  return paraderos.some(p => haversineM(v, p) < PARADERO_RADIUS_M);
+}
+
+/* ----------------------- Congestión vehicular (Waze) ---------------------*/
+const CONGESTION_ICON = () => L.divIcon({
+  className: 'congestion-icon',
+  html: `<div style="width:26px;height:26px;border-radius:50%;background:#E11D48;color:#fff;border:2px solid #fff;
+         box-shadow:0 2px 8px rgba(225,29,72,.6);font-size:15px;line-height:22px;text-align:center;">🚧</div>`,
+  iconSize: [26, 26], iconAnchor: [13, 13],
+});
+
+function checkCongestion() {
+  const v = vehicleForStats();
+  const kmh = speedMps * 3.6;
+  const atParadero = atAnyParadero();
+  const slow = !!v && kmh < SPEED_CONGESTION_KMH && !atParadero;   // <8 km/h fuera de paradero
+  const now = Date.now();
+
+  if (slow) {
+    if (congestionSince === null) congestionSince = now;
+    if (!congestionActive && (now - congestionSince) >= CONGESTION_MIN_MS) {
+      congestionActive = true;
+      markCongestion(v);
+      if (now - congestionAnnouncedAt > 1500) { congestionAnnouncedAt = now; hablar('Congestión vehicular detectada en este tramo'); }
+    }
+  } else {
+    congestionSince = null;
+    if (congestionActive) clearCongestion();
+    congestionActive = false;
+  }
+}
+
+function markCongestion(v) {
+  try {
+    if (!congestionMarker) congestionMarker = L.marker([v.lat, v.lng], { icon: CONGESTION_ICON() }).addTo(map);
+    else congestionMarker.setLatLng([v.lat, v.lng]);
+    congestionMarker.bindPopup('<b style="color:#E11D48">Congestión vehicular en este tramo</b>').openPopup();
+  } catch (_e) { /* noop */ }
+  setCongestionBanner(true);
+}
+function clearCongestion() {
+  try { if (congestionMarker) { map.removeLayer(congestionMarker); congestionMarker = null; } } catch (_e) {}
+  setCongestionBanner(false);
+}
+function setCongestionBanner(on) {
+  const el = $('congestionBanner'); if (el) el.hidden = !on;
+}
+
+/* ------------------------------ Init extra -------------------------------*/
+function initParaderosCongestion() {
+  loadParaderos();
+  const b = $('btnAddParadero'); if (b) b.addEventListener('click', () => setAddingParadero(!addingParadero));
+}
