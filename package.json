@@ -1,0 +1,35 @@
+{
+  "name": "maps-gps",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Maps GPS — rastreo familiar en tiempo real estilo Uber, OpenStreetMap/Leaflet, Haversine, ETA, vibración nativa.",
+  "main": "src/app.js",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "serve": "npx serve dist",
+    "dev": "npx serve .",
+    "icons": "python3 tools/generate_icons.py"
+  },
+  "keywords": [
+    "maps",
+    "gps",
+    "leaflet",
+    "opencv",
+    "haversine",
+    "pwa",
+    "family-tracking"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/geolocation": "^8.2.6",
+    "@capacitor/haptics": "^8.0.2",
+    "@capacitor/splash-screen": "^8.0.2"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1"
+  }
+}

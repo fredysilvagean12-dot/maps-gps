@@ -1,0 +1,25 @@
+{
+  "appId": "com.mapasgps.app",
+  "appName": "Maps GPS",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "launchAutoHide": false,
+      "backgroundColor": "#FFFFFF",
+      "showSpinner": false,
+      "androidSplashResourceName": "splash",
+      "androidScaleType": "CENTER_CROP",
+      "splashFullScreen": true,
+      "splashImmersive": true
+    },
+    "Geolocation": {
+      "strings": {
+        "locationPermissionMessage": "Maps GPS necesita tu ubicación para rastreo familiar."
+      }
+    }
+  }
+}
